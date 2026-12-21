@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "qedfy-mcp"
+version = "0.1.0"
+description = "MCP server: signed ALLOW/BLOCK pre-execution checks for AI agents that move money. Pay-per-call x402, 0.25 USDC on Base."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [{ name = "QEDFY", email = "402@qedfy.com" }]
+keywords = ["mcp", "x402", "ai-agents", "treasury", "safe", "base", "usdc", "tee", "receipts"]
+classifiers = ["Programming Language :: Python :: 3", "Topic :: Office/Business :: Financial"]
+dependencies = ["mcp>=1.2", "eth-account>=0.10", "cryptography>=41"]
+
+[project.urls]
+Homepage = "https://qedfy.github.io"
+Source = "https://github.com/qedfy/qedfy-mcp"
+
+[project.scripts]
+qedfy-mcp = "qedfy_mcp.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/qedfy_mcp"]
