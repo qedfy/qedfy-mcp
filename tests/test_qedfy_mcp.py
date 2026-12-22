@@ -82,7 +82,7 @@ class T(unittest.TestCase):
         req = C.build_request("time_reserve_netting", G); res = {"verdict": "BLOCK"}; f = frame(req, res, verdict=2)
         with mock.patch.object(C, "http", side_effect=[(200, {}, stats()), (402, H402, b"{}"), (202, {}, b"{}")]), mock.patch.object(C.time, "sleep"):
             out = C.check(req, wait_s=0)
-        self.assertTrue(out["pending"]); p1 = C._PENDING[hashlib.sha256(req).hexdigest()]
+        self.assertTrue(out["pending"]); p1 = C._PENDING[hashlib.sha256(req).hexdigest()][0]
         sent = []
         def fake(url, body=None, hdr=None, timeout=90):
             sent.append(hdr); return (200, {}, json.dumps({"result": res, "m4call01": f}).encode())
@@ -104,11 +104,120 @@ class T(unittest.TestCase):
         self.assertRaises(Exception, C.verify_receipt, t.hex())
         self.assertRaises(C.QedfyError, C.verify_receipt, f, '{"a":2}')
 
+
+    def test_new_lower_price_accepted_and_signed(self):
+        acc = {**ACC, "amount": "50000"}
+        h = {"payment-required": base64.b64encode(json.dumps({"x402Version": 2, "accepts": [acc]}).encode()).decode()}
+        req = C.build_request("time_reserve_netting", G); res = {"verdict": "ALLOW"}; f = frame(req, res, amount=50000)
+        sent = []
+        seq = [(200, {}, stats()), (402, h, b"{}"), (200, {}, json.dumps({"result": res, "m4call01": f}).encode())]
+        def fake(url, body=None, hdr=None, timeout=90):
+            sent.append(hdr); return seq.pop(0)
+        with mock.patch.object(C, "http", side_effect=fake):
+            out = C.check(req)
+        self.assertEqual(out["verdict"], "ALLOW")
+        pay = json.loads(base64.b64decode([x for x in sent if x and "PAYMENT-SIGNATURE" in x][0]["PAYMENT-SIGNATURE"]))
+        self.assertEqual(pay["payload"]["authorization"]["value"], "50000")
+        with mock.patch.object(C, "http", return_value=(402, h, b"{}")):
+            self.assertEqual(C.quote(req)["price_usdc"], 0.05)
+
+    def test_price_above_max_refused_nothing_charged(self):
+        acc = {**ACC, "amount": "300000"}
+        h = {"payment-required": base64.b64encode(json.dumps({"x402Version": 2, "accepts": [acc]}).encode()).decode()}
+        with mock.patch.object(C, "http", side_effect=[(200, {}, stats()), (402, h, b"{}")]):
+            self.assertRaises(C.QedfyError, C.check, C.build_request("time_reserve_netting", G))
+        self.assertEqual(C.BUDGET.used, 0)
+
+    def test_receipt_amount_must_match_paid(self):
+        acc = {**ACC, "amount": "50000"}
+        h = {"payment-required": base64.b64encode(json.dumps({"x402Version": 2, "accepts": [acc]}).encode()).decode()}
+        req = C.build_request("time_reserve_netting", G); res = {"verdict": "ALLOW"}; f = frame(req, res, amount=250000)
+        with mock.patch.object(C, "http", side_effect=[(200, {}, stats()), (402, h, b"{}"), (200, {}, json.dumps({"result": res, "m4call01": f}).encode())]):
+            self.assertRaises(C.QedfyError, C.check, req)
+
     def test_mcp_tools_registered(self):
         import asyncio
         tools = asyncio.run(S.mcp.list_tools())
         names = sorted(getattr(t, "name", None) for t in tools)
-        self.assertEqual(names, ["qedfy_check", "qedfy_quote", "qedfy_status", "qedfy_verify_receipt"])
+        self.assertEqual(names, ["qedfy_check", "qedfy_guard_payout", "qedfy_quote", "qedfy_status", "qedfy_verify_receipt"])
+
+
+class Guard(unittest.TestCase):
+    def setUp(self):
+        C._PENDING.clear(); C.BUDGET.used = 0; os.environ["QEDFY_AGENT_PRIVATE_KEY"] = "00" * 32; os.environ.pop("QEDFY_POLICY", None)
+
+    def paid(self, verdict):
+        calls = []
+        def http(url, body=None, hdr=None, timeout=90):
+            calls.append((url, hdr))
+            if url.endswith("/v1/stats"): return 200, {}, stats()
+            if not hdr: return 402, H402, b"{}"
+            res = {"verdict": {1: "ALLOW", 2: "BLOCK", 3: "INVALID"}[verdict]}
+            return 200, {}, json.dumps({"result": res, "m4call01": frame(body, res, verdict=verdict), "payment": "L2_INCLUDED_UNFINALIZED"}).encode()
+        return http, calls
+
+    def test_graph_from_intent(self):
+        g = C.payout_graph(100_000_000_000, 20_000_000_000, 90_000_000_000, [5])
+        self.assertEqual(g, {"unit": "usdc_atoms", "reserve": 100_000_000_000, "floor": 20_000_000_000, "scenarios": [[90_000_000_000, 5]]})
+        self.assertRaises(C.QedfyError, C.payout_graph, 1.5, 1, 1)
+        self.assertRaises(C.QedfyError, C.payout_graph, 10, 1, -1)
+
+    def test_guard_block_and_allow_auto_pay(self):
+        for v, want in ((2, "DO_NOT_EXECUTE"), (3, "DO_NOT_EXECUTE"), (1, "EXECUTE_IF_YOUR_POLICY_ALLOWS")):
+            C._PENDING.clear(); C.BUDGET.used = 0
+            h, calls = self.paid(v)
+            with mock.patch.object(C, "http", side_effect=h):
+                r = C.guard_payout(100_000_000_000, 20_000_000_000, 90_000_000_000)
+            self.assertEqual(r["decision"], want); self.assertEqual(r["price_paid_usdc"], 0.25)
+            self.assertEqual(len([c for c in calls if c[1] and "PAYMENT-SIGNATURE" in c[1]]), 1)  # exactly one paid attempt
+
+    def test_policy_payouts_above_skips_small_no_charge(self):
+        os.environ["QEDFY_POLICY"] = "payouts_above:1000000000"
+        with mock.patch.object(C, "http", side_effect=AssertionError("must not call node")):
+            r = C.guard_payout(10_000_000_000, 1_000_000_000, 500_000_000)
+        self.assertEqual((r["decision"], r["charged"]), ("NOT_REQUIRED_BY_POLICY", False))
+        h, calls = self.paid(1)
+        with mock.patch.object(C, "http", side_effect=h):
+            self.assertEqual(C.guard_payout(10_000_000_000, 1_000_000_000, 2_000_000_000)["decision"], "EXECUTE_IF_YOUR_POLICY_ALLOWS")
+
+    def test_policy_reserve_floor_and_bad_policy(self):
+        os.environ["QEDFY_POLICY"] = "reserve_floor"
+        with mock.patch.object(C, "http", side_effect=AssertionError("no call")):
+            self.assertEqual(C.guard_payout(100, 10, 50)["decision"], "NOT_REQUIRED_BY_POLICY")  # 50 left >= 20
+        self.assertTrue(C.check_required(100, 10, 85)[0])  # 15 left < 20
+        os.environ["QEDFY_POLICY"] = "sometimes"
+        self.assertRaises(C.QedfyError, C.guard_payout, 100, 10, 50)
+        os.environ.pop("QEDFY_POLICY")
+
+    def test_guard_fails_closed_without_receipt(self):
+        with mock.patch.object(C, "http", side_effect=lambda u, b=None, hdr=None, timeout=90: (200, {}, stats()) if u.endswith("/v1/stats") else (503, {}, b'{"status":"UNAVAILABLE","charged":false}')):
+            r = C.guard_payout(100, 10, 50)
+        self.assertEqual(r["decision"], "DO_NOT_EXECUTE")
+        r = S.qedfy_guard_payout(100, 10, 50.5)  # bad input through the tool -> fail closed
+        self.assertEqual(r["decision"], "DO_NOT_EXECUTE")
+
+    def test_price_above_max_guard_does_not_pay(self):
+        acc = {**ACC, "amount": "5000000"}; hdr = {"payment-required": base64.b64encode(json.dumps({"x402Version": 2, "accepts": [acc]}).encode()).decode()}
+        def h(u, b=None, hdr_=None, timeout=90, **k):
+            return (200, {}, stats()) if u.endswith("/v1/stats") else (402, hdr, b"{}")
+        with mock.patch.object(C, "http", side_effect=lambda u, b=None, hdr=None, timeout=90: h(u, b)):
+            r = S.qedfy_guard_payout(100, 10, 50)
+        self.assertEqual(r["decision"], "DO_NOT_EXECUTE"); self.assertIn("QEDFY_MAX_PRICE_ATOMS", r["error"])
+
+    def test_quote_has_decision_packet_no_verdict(self):
+        with mock.patch.object(C, "http", return_value=(402, H402, b"{}")):
+            q = C.quote(C.build_request("time_reserve_netting", G))
+        d = q["decision"]
+        self.assertEqual((d["check"], d["price_usdc"], d["within_your_max"], d["duplicate_charge"], d["verdict_before_payment"], d["action"]),
+                         ("time_reserve_netting", "0.25", True, False, False, "pay_and_verify"))
+        self.assertNotIn("verdict", q)
+        os.environ.pop("QEDFY_AGENT_PRIVATE_KEY")
+        with mock.patch.object(C, "http", return_value=(402, H402, b"{}")):
+            self.assertEqual(C.quote(C.build_request("time_reserve_netting", G))["decision"]["action"], "configure_wallet")
+
+    def test_guard_tool_registered(self):
+        src = open(S.__file__).read(); self.assertIn("def qedfy_guard_payout", src); self.assertIn("qedfy_guard_payout", S.INSTRUCTIONS)
+        self.assertEqual(C.UA, "qedfy-mcp/0.1.2")
 
 
 if __name__ == "__main__":

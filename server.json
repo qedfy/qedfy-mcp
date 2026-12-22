@@ -1,20 +1,52 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
   "name": "io.github.qedfy/qedfy-mcp",
-  "description": "Signed ALLOW/BLOCK check before an agent moves money. x402, 0.25 USDC on Base, TEE receipts.",
-  "version": "0.1.0",
-  "websiteUrl": "https://qedfy.github.io",
-  "repository": { "url": "https://github.com/qedfy/qedfy-mcp", "source": "github" },
+  "description": "Signed ALLOW/BLOCK check before an agent moves money. x402, USDC on Base, TEE receipts.",
+  "version": "0.1.2",
+  "websiteUrl": "https://qedfy.com",
+  "repository": {
+    "url": "https://github.com/qedfy/qedfy-mcp",
+    "source": "github"
+  },
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "qedfy-mcp",
-      "version": "0.1.0",
-      "transport": { "type": "stdio" },
+      "version": "0.1.2",
+      "transport": {
+        "type": "stdio"
+      },
       "environmentVariables": [
-        { "name": "QEDFY_AGENT_KEY_FILE", "description": "Path to a dedicated payer key (USDC on Base) for paid qedfy_check", "isRequired": false, "isSecret": false },
-        { "name": "QEDFY_AGENT_PRIVATE_KEY", "description": "Alternative: payer private key hex (USDC on Base)", "isRequired": false, "isSecret": true },
-        { "name": "QEDFY_MAX_PAID_CALLS", "description": "Local cap on paid calls per process (default 4)", "isRequired": false, "isSecret": false }
+        {
+          "name": "QEDFY_AGENT_KEY_FILE",
+          "description": "Path to a dedicated payer key (USDC on Base) for paid qedfy_check",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "QEDFY_AGENT_PRIVATE_KEY",
+          "description": "Alternative: payer private key hex (USDC on Base)",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "QEDFY_MAX_PAID_CALLS",
+          "description": "Local cap on paid calls per process (default 4)",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "QEDFY_MAX_PRICE_ATOMS",
+          "description": "Never pay more than this per call, in USDC atoms (default 250000 = 0.25 USDC)",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "QEDFY_POLICY",
+          "description": "When qedfy_guard_payout must check: always (default) | payouts_above:<atoms> | reserve_floor",
+          "isRequired": false,
+          "isSecret": false
+        }
       ]
     }
   ]

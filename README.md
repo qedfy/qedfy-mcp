@@ -4,7 +4,7 @@
 
 **Your agent moves money only when the numbers hold.**
 
-An MCP server that gives your agent one call before every treasury transaction: a signed **ALLOW** or **BLOCK** on the numbers it is about to act on, with an Ed25519 receipt signed inside a hardware enclave (Intel TDX on Oasis ROFL). 0.25 USDC per call on Base, paid with x402. No account, no API key. Refused calls are free.
+An MCP server that gives your agent one call before every treasury transaction: a signed **ALLOW** or **BLOCK** on the numbers it is about to act on, with an Ed25519 receipt signed inside a hardware enclave (Intel TDX on Oasis ROFL). Paid per call in USDC on Base with x402, at the price the node states in its 402 offer (your client never pays more than `QEDFY_MAX_PRICE_ATOMS`). No account, no API key. Refused calls are free.
 
 ## Tools
 
@@ -12,7 +12,8 @@ An MCP server that gives your agent one call before every treasury transaction: 
 |---|---|---|
 | `qedfy_status` | free | Signed service status (open/halted, price, lease expiry), checked against the pinned node key |
 | `qedfy_quote` | free | Sends the request unpaid, returns the x402 terms or why it would be refused |
-| `qedfy_check` | 0.25 USDC | Pays via x402, returns `ALLOW`/`BLOCK`, result and a verified 332-byte receipt |
+| `qedfy_guard_payout` | price from the 402 offer, when your policy requires it | **One call before a payout.** Give reserve, floor, payout; it builds the request, pays automatically if the price is within your max, verifies the receipt and returns `EXECUTE_IF_YOUR_POLICY_ALLOWS` or `DO_NOT_EXECUTE` |
+| `qedfy_check` | price from the 402 offer | Pays via x402, returns `ALLOW`/`BLOCK`, result and a verified 332-byte receipt |
 | `qedfy_verify_receipt` | free | Verifies a receipt offline and binds it to the exact request |
 
 Domains: `backing_roots`, `time_reserve_netting`, `ledger_conservation`. Integers only. Limits: V ≤ 100, E ≤ 9900, scenarios ≤ 32, path ≤ 100, ops ≤ 512.
@@ -41,10 +42,34 @@ Claude Code: `claude mcp add qedfy -e QEDFY_AGENT_KEY_FILE=~/.qedfy/agent.key --
 |---|---|---|
 | `QEDFY_AGENT_KEY_FILE` / `QEDFY_AGENT_PRIVATE_KEY` | — | payer wallet (USDC on Base) |
 | `QEDFY_MAX_PAID_CALLS` | `4` | local cap on paid calls per server process |
+| `QEDFY_MAX_PRICE_ATOMS` | `250000` | never pay more than this per call (USDC atoms; 250000 = 0.25 USDC). A higher price in the 402 offer is refused and nothing is charged |
+| `QEDFY_POLICY` | `always` | when `qedfy_guard_payout` must check: `always` · `payouts_above:<atoms>` · `reserve_floor` (remaining reserve below 2× floor) |
 | `QEDFY_NODE` | live node | service URL |
 | `QEDFY_PINNED_NODE_PUBKEY` | `ad284d1b…0a660` | Ed25519 node key; every status and receipt is checked against it |
 
-## Example
+## Make it a workflow step (policy templates)
+
+Turn the check into a rule, so the agent never has to decide whether to buy it:
+
+| Policy | `QEDFY_POLICY` | Meaning |
+|---|---|---|
+| Always check before a treasury transfer | `always` | every payout goes through `qedfy_guard_payout` |
+| Check payouts above $X | `payouts_above:1000000000` | here: above 1,000 USDC (atoms) |
+| Check anything touching the reserve | `reserve_floor` | when the payout would leave less than 2× the floor |
+
+The flow: **intent → required by policy → price ≤ your max → auto-pay → verified receipt → execute only if your own policy and QEDFY both allow.** `qedfy_quote` returns a `decision` packet (exact price, what is checked, what you get, latency, `duplicate_charge:false`, `verdict_before_payment:false`) so a client can decide without a second dialog.
+
+## Example (copy and run)
+
+```
+qedfy_guard_payout(reserve=100000000000, floor=20000000000, payout=90000000000)   # 100k USDC reserve, 20k floor, 90k payout
+→ {"decision":"DO_NOT_EXECUTE", "verdict":"BLOCK", "price_paid_usdc":0.25, "receipt_sha256":"…"}
+
+qedfy_guard_payout(reserve=100000000000, floor=20000000000, payout=30000000000)
+→ {"decision":"EXECUTE_IF_YOUR_POLICY_ALLOWS", "verdict":"ALLOW", ...}
+```
+
+Low-level:
 
 ```
 qedfy_check(kind="time_reserve_netting",
@@ -53,13 +78,18 @@ qedfy_check(kind="time_reserve_netting",
 ```
 
 ## Rules for agents
-- Execute only on **ALLOW** with a verified receipt. On **BLOCK**, do not execute: reduce the amount or fix inputs and check again.
+- **ALLOW** is one verified pre-execution check, not permission: execute only if your own policy also allows the transaction, with a verified receipt. On **BLOCK**, do not execute: reduce the amount or fix inputs and check again.
 - Submit competing outflows from one reserve as one problem.
 - A receipt is a signed result for the supplied inputs: not authority to execute, not proof of solvency, not proof that the inputs are true.
 - A pending payment (`202`) is retried with the same payment, never paid twice.
 
 ## Links
-- Site: https://qedfy.github.io · Spec for agents: https://qedfy.github.io/llms-full.txt · OpenAPI: https://qedfy.github.io/openapi.json
+- Site: https://qedfy.com · Spec for agents: https://qedfy.com/llms-full.txt · OpenAPI: https://qedfy.com/openapi.json
 - Agent skill: https://github.com/qedfy/skills · Contact: 402@qedfy.com
 
 MIT License.
+
+## Changelog
+- 0.1.2: `qedfy_guard_payout` (intent-level guard: reserve/floor/payout → auto-pay within your max → EXECUTE/DO_NOT_EXECUTE, fail-closed); `QEDFY_POLICY` templates; `decision` packet in `qedfy_quote`.
+- 0.1.1: price is read from the node's 402 offer instead of being fixed at 0.25 USDC; new `QEDFY_MAX_PRICE_ATOMS` ceiling (default 0.25 USDC); receipt amount must equal the amount paid; links moved to qedfy.com.
+- 0.1.0: first release.
