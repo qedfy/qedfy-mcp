@@ -291,10 +291,15 @@ def guard_payout(reserve: int, floor: int, payout: int, other_outflows=None, pre
     if "verdict" not in r:
         return {"decision": "DO_NOT_EXECUTE", "reason": "no valid receipt (" + why + ")", **r}
     ok = r["verdict"] == "ALLOW"
-    return {"decision": "EXECUTE_IF_YOUR_POLICY_ALLOWS" if ok else "DO_NOT_EXECUTE", "verdict": r["verdict"], "reason": why,
-            "price_paid_usdc": r["receipt"]["amount"] / 1e6, "receipt_hex": r["receipt_hex"], "receipt_sha256": r["receipt_sha256"],
-            "request": r["request"], "result": r["result"],
-            "note": "ALLOW is one verified check of the supplied numbers, not permission and not proof the numbers are true. On BLOCK do not execute."}
+    out = {"decision": "EXECUTE_IF_YOUR_POLICY_ALLOWS" if ok else "DO_NOT_EXECUTE", "verdict": r["verdict"], "reason": why,
+           "price_paid_usdc": r["receipt"]["amount"] / 1e6, "receipt_hex": r["receipt_hex"], "receipt_sha256": r["receipt_sha256"],
+           "request": r["request"], "result": r["result"],
+           "note": "ALLOW is one verified check of the supplied numbers, not permission and not proof the numbers are true. On BLOCK do not execute."}
+    if not ok:  # 0.1.5 Minimal Repair: largest payout that would keep the floor, client-computed, NO auto-splitting
+        m = max_safe_payout(reserve, floor, other_outflows)["max_safe_payout"]
+        out["recovery"] = {"max_safe_payout": m, "client_computed": True, "charged": False,
+                           "note": "Largest payout that keeps the floor (client-computed, no auto-splitting). Re-check with payout=%d for a signed ALLOW." % m}
+    return out
 
 
 # --- 0.1.4: public input schema (free local pre-check), backing_roots guard, Safe balance read, safe payout, horizon --------
@@ -435,10 +440,21 @@ def check_horizon(reserve, floor, payout, obligations, haircuts_bps=(0, 1000, 25
     if "verdict" not in r:
         return {"decision": "DO_NOT_EXECUTE", "reason": "no valid receipt", **r}
     ok = r["verdict"] == "ALLOW"
-    return {"decision": "EXECUTE_IF_YOUR_POLICY_ALLOWS" if ok else "DO_NOT_EXECUTE", "verdict": r["verdict"], "haircuts_bps": list(haircuts_bps),
-            "horizon_steps_checked": len(obligations) + 1, "scenarios_checked": len(g["scenarios"]),
-            "price_paid_usdc": r["receipt"]["amount"] / 1e6, "receipt_hex": r["receipt_hex"], "receipt_sha256": r["receipt_sha256"], "result": r["result"],
-            "note": "The receipt signs your schedule under the stress levels you chose: your assumptions, not a forecast by the node."}
+    out = {"decision": "EXECUTE_IF_YOUR_POLICY_ALLOWS" if ok else "DO_NOT_EXECUTE", "verdict": r["verdict"], "haircuts_bps": list(haircuts_bps),
+           "horizon_steps_checked": len(obligations) + 1, "scenarios_checked": len(g["scenarios"]),
+           "price_paid_usdc": r["receipt"]["amount"] / 1e6, "receipt_hex": r["receipt_hex"], "receipt_sha256": r["receipt_sha256"], "result": r["result"],
+           "note": "The receipt signs your schedule under the stress levels you chose: your assumptions, not a forecast by the node."}
+    if not ok:  # 0.1.5 Minimal Repair: largest first-step payout that keeps the floor across the stressed scenarios
+        peak = 0
+        for p in g["scenarios"]:
+            run = 0
+            for v in p[1:]:
+                run += v
+                peak = max(peak, run)
+        m = max(0, reserve - floor - peak)
+        out["recovery"] = {"max_safe_payout": m, "client_computed": True, "charged": False,
+                           "note": "Largest first-step payout that keeps the floor under the stress levels you chose (client-computed, no auto-splitting). Re-check with payout=%d." % m}
+    return out
 
 
 RPCS = [u.strip() for u in os.environ.get("QEDFY_BASE_RPCS", "https://base-rpc.publicnode.com,https://base.gateway.tenderly.co").split(",") if u.strip()]
