@@ -20,7 +20,7 @@ mcp = _Server("qedfy", instructions=INSTRUCTIONS)
 
 GRAPH_HELP = ("kind: one of backing_roots | time_reserve_netting | ledger_conservation. graph: integers only (atomic units), e.g. "
               '{"unit":"token_budget","reserve":100,"floor":10,"scenarios":[[20,-5,30]]} for time_reserve_netting. '
-              "Limits: V<=100, E<=9900, scenarios<=32, path<=100, ops<=512. Schema: https://qedfy.com/openapi.json")
+              "graph.unit must be one of USDC_micro (USDC atoms), token_budget, tool_call_quota. Limits: V<=100, E<=9900, scenarios<=32, path<=100, ops<=512. Schema: https://qedfy.com/openapi.json")
 
 
 def _err(e):

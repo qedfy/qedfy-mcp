@@ -269,7 +269,7 @@ def check_required(reserve: int, floor: int, payout: int) -> tuple:
     return True, "policy always"
 
 
-def payout_graph(reserve: int, floor: int, payout: int, other_outflows=None, unit: str = "usdc_atoms") -> dict:
+def payout_graph(reserve: int, floor: int, payout: int, other_outflows=None, unit: str = "USDC_micro") -> dict:
     for name, v in (("reserve", reserve), ("floor", floor), ("payout", payout)):
         need(type(v) is int and v >= 0, "%s must be a non-negative integer (atomic units)" % name)
     flows = [OUTFLOW_SIGN * payout] + [OUTFLOW_SIGN * int(v) for v in (other_outflows or [])]

@@ -158,7 +158,7 @@ class Guard(unittest.TestCase):
 
     def test_graph_from_intent(self):
         g = C.payout_graph(100_000_000_000, 20_000_000_000, 90_000_000_000, [5])
-        self.assertEqual(g, {"unit": "usdc_atoms", "reserve": 100_000_000_000, "floor": 20_000_000_000, "scenarios": [[90_000_000_000, 5]]})
+        self.assertEqual(g, {"unit": "USDC_micro", "reserve": 100_000_000_000, "floor": 20_000_000_000, "scenarios": [[90_000_000_000, 5]]})
         self.assertRaises(C.QedfyError, C.payout_graph, 1.5, 1, 1)
         self.assertRaises(C.QedfyError, C.payout_graph, 10, 1, -1)
 
@@ -217,7 +217,7 @@ class Guard(unittest.TestCase):
 
     def test_guard_tool_registered(self):
         src = open(S.__file__).read(); self.assertIn("def qedfy_guard_payout", src); self.assertIn("qedfy_guard_payout", S.INSTRUCTIONS)
-        self.assertEqual(C.UA, "qedfy-mcp/0.1.2")
+        self.assertEqual(C.UA, "qedfy-mcp/0.1.3")
 
 
 if __name__ == "__main__":

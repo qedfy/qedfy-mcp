@@ -90,6 +90,7 @@ qedfy_check(kind="time_reserve_netting",
 MIT License.
 
 ## Changelog
+- 0.1.3: fix — `qedfy_guard_payout` now sends `graph.unit = "USDC_micro"` (the node accepts only USDC_micro, token_budget, tool_call_quota; 0.1.2 sent `usdc_atoms`, which the node refused before payment, nothing was charged).
 - 0.1.2: `qedfy_guard_payout` (intent-level guard: reserve/floor/payout → auto-pay within your max → EXECUTE/DO_NOT_EXECUTE, fail-closed); `QEDFY_POLICY` templates; `decision` packet in `qedfy_quote`.
 - 0.1.1: price is read from the node's 402 offer instead of being fixed at 0.25 USDC; new `QEDFY_MAX_PRICE_ATOMS` ceiling (default 0.25 USDC); receipt amount must equal the amount paid; links moved to qedfy.com.
 - 0.1.0: first release.
