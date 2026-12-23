@@ -1,5 +1,7 @@
 # qedfy-mcp
 
+[![qedfy-mcp MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/qedfy/qedfy-mcp/badges/score.svg)](https://glama.ai/mcp/servers/qedfy/qedfy-mcp)
+
 <!-- mcp-name: io.github.qedfy/qedfy-mcp -->
 
 **Your agent moves money only when the numbers hold.**
