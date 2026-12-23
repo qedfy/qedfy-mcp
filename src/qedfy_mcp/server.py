@@ -13,13 +13,15 @@ INSTRUCTIONS = (
     "ALLOW is one verified pre-execution check: execute only if your own policy also allows the transaction; on BLOCK do not execute. A receipt is a signed result for the supplied "
     "inputs, not proof that the inputs are true. "
     "Workflow step: when your operator configured QEDFY (wallet + QEDFY_POLICY), call qedfy_guard_payout with the reserve, its floor and the payout before signing a treasury transfer; "
-    "it pays automatically only if the node price is within QEDFY_MAX_PRICE_ATOMS and returns EXECUTE_IF_YOUR_POLICY_ALLOWS or DO_NOT_EXECUTE with a verified receipt."
+    "it pays automatically only if the node price is within QEDFY_MAX_PRICE_ATOMS and returns EXECUTE_IF_YOUR_POLICY_ALLOWS or DO_NOT_EXECUTE with a verified receipt. Free helpers: qedfy_validate (catches what the node would refuse, incl. backing loops), qedfy_max_safe_payout, qedfy_check_safe_usdc. "
+    "Collateral and guarantee chains: qedfy_guard_backing. Payout now plus obligations ahead under stress: qedfy_check_horizon."
 )
 
 mcp = _Server("qedfy", instructions=INSTRUCTIONS)
 
 GRAPH_HELP = ("kind: one of backing_roots | time_reserve_netting | ledger_conservation. graph: integers only (atomic units), e.g. "
-              '{"unit":"token_budget","reserve":100,"floor":10,"scenarios":[[20,-5,30]]} for time_reserve_netting. '
+              '{"unit":"USDC_micro","reserve":100000000000,"floor":20000000000,"scenarios":[[90000000000]]} for time_reserve_netting (BLOCK); '
+              '{"unit":"USDC_micro","nodes":["treasury","pool","agent1"],"roots":{"treasury":1000},"demands":{"agent1":600},"edges":[["treasury","pool",800],["pool","agent1",700]]} for backing_roots (ALLOW). '
               "graph.unit must be one of USDC_micro (USDC atoms), token_budget, tool_call_quota. Limits: V<=100, E<=9900, scenarios<=32, path<=100, ops<=512. Schema: https://qedfy.com/openapi.json")
 
 
@@ -70,6 +72,56 @@ def qedfy_verify_receipt(receipt_hex: str, request_json: str | None = None) -> d
         return C.verify_receipt(receipt_hex, request_json)
     except Exception as e:
         return {"error": str(e), "valid": False}
+
+
+@mcp.tool(description="Free, offline. Check a graph against the node's public input rules (unit, keys, limits, ids) and, for backing_roots, look for backing loops. "
+                      "Use it before any paid call: a graph that fails here would be refused by the node. " + GRAPH_HELP)
+def qedfy_validate(kind: str, graph: dict) -> dict:
+    try:
+        C.validate_graph(kind, graph)
+        loop = C.backing_cycle(graph["edges"]) if kind == "backing_roots" else None
+        return {"valid": not loop, "loop": loop, "charged": False}
+    except Exception as e:
+        return {"valid": False, "error": str(e), "charged": False}
+
+
+@mcp.tool(description="PAID unless a loop is found (free): before relying on collateral, a pool or a chain of guarantees. nodes = ids; roots = {id: amount that exists}; "
+                      "demands = {id: amount that must be backed}; edges = [[from, to, capacity], ...] (integers, atomic units). Backing loops are caught locally for free. "
+                      "Otherwise one paid check (node price, capped by QEDFY_MAX_PRICE_ATOMS) returns EXECUTE_IF_YOUR_POLICY_ALLOWS or DO_NOT_EXECUTE with a verified receipt. "
+                      'Example: nodes ["treasury","pool","agent1"], roots {"treasury":1000}, demands {"agent1":600}, edges [["treasury","pool",800],["pool","agent1",700]] -> ALLOW.')
+def qedfy_guard_backing(nodes: list[str], roots: dict, demands: dict, edges: list, unit: str = "USDC_micro", prev_receipt_sha256: str | None = None) -> dict:
+    try:
+        return C.guard_backing(nodes, roots, demands, edges, unit, prev_receipt_sha256)
+    except Exception as e:
+        return {"decision": "DO_NOT_EXECUTE", "error": str(e)}
+
+
+@mcp.tool(description="Free, computed locally (not a node verdict): the largest single payout that keeps reserve minus running outflows at or above the floor at every step. "
+                      "other_outflows: later outflows in order (inflows negative). Confirm the number with qedfy_guard_payout if you need a signed receipt.")
+def qedfy_max_safe_payout(reserve: int, floor: int, other_outflows: list[int] | None = None) -> dict:
+    try:
+        return C.max_safe_payout(reserve, floor, other_outflows)
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@mcp.tool(description="PAID (one call): horizon check. Payout now plus the obligation schedule ahead ([{outflow, inflow}, ...], up to 99 steps), "
+                      "with inflows cut by each stress level in haircuts_bps (default 0, 10%, 25%, 50%). BLOCK if any stress path breaks the floor. "
+                      "The receipt signs your schedule and your stress levels, not a forecast.")
+def qedfy_check_horizon(reserve: int, floor: int, payout: int, obligations: list[dict], haircuts_bps: list[int] | None = None, prev_receipt_sha256: str | None = None) -> dict:
+    try:
+        return C.check_horizon(reserve, floor, payout, obligations, tuple(haircuts_bps or (0, 1000, 2500, 5000)), prev_receipt_sha256)
+    except Exception as e:
+        return {"decision": "DO_NOT_EXECUTE", "error": str(e)}
+
+
+@mcp.tool(description="Free, read-only: USDC balance of a Safe or treasury address on Base at one recent block from two independent public RPCs (QEDFY_BASE_RPCS), "
+                      "plus the Safe signing threshold if it is a Safe. Use it as the reserve for qedfy_guard_payout. Read by this client, not by the node.")
+def qedfy_check_safe_usdc(address: str) -> dict:
+    try:
+        return C.check_safe_usdc(address)
+    except Exception as e:
+        return {"error": str(e), "charged": False}
 
 
 def main():

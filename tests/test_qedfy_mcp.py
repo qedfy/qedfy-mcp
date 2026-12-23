@@ -139,7 +139,7 @@ class T(unittest.TestCase):
         import asyncio
         tools = asyncio.run(S.mcp.list_tools())
         names = sorted(getattr(t, "name", None) for t in tools)
-        self.assertEqual(names, ["qedfy_check", "qedfy_guard_payout", "qedfy_quote", "qedfy_status", "qedfy_verify_receipt"])
+        self.assertEqual(names, ["qedfy_check", "qedfy_check_horizon", "qedfy_check_safe_usdc", "qedfy_guard_backing", "qedfy_guard_payout", "qedfy_max_safe_payout", "qedfy_quote", "qedfy_status", "qedfy_validate", "qedfy_verify_receipt"])
 
 
 class Guard(unittest.TestCase):
@@ -217,8 +217,78 @@ class Guard(unittest.TestCase):
 
     def test_guard_tool_registered(self):
         src = open(S.__file__).read(); self.assertIn("def qedfy_guard_payout", src); self.assertIn("qedfy_guard_payout", S.INSTRUCTIONS)
-        self.assertEqual(C.UA, "qedfy-mcp/0.1.3")
+        self.assertEqual(C.UA, "qedfy-mcp/0.1.4")
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class T014(unittest.TestCase):
+    BG = {"unit": "USDC_micro", "nodes": ["treasury", "pool", "agent1"], "roots": {"treasury": 1000}, "demands": {"agent1": 600},
+          "edges": [["treasury", "pool", 800], ["pool", "agent1", 700]]}
+
+    def setUp(self):
+        C._PENDING.clear(); C.BUDGET.used = 0; os.environ["QEDFY_AGENT_PRIVATE_KEY"] = "00" * 32
+
+    def test_validate_public_rules(self):
+        C.validate_graph("backing_roots", self.BG)
+        C.validate_graph("time_reserve_netting", {"unit": "USDC_micro", "reserve": 1, "floor": 0, "scenarios": [[1]]})
+        C.validate_graph("ledger_conservation", {"unit": "token_budget", "total": 10, "ops": [{"op": "reserve", "id": "a", "amount": 1, "expiry": 5}, {"op": "settle", "id": "a"}, {"op": "advance", "now": 3}]})
+        bad = [("time_reserve_netting", {"unit": "usdc_atoms", "reserve": 1, "floor": 0, "scenarios": [[1]]}),
+               ("time_reserve_netting", {"unit": "USDC_micro", "reserve": 1, "floor": 0, "scenarios": [[1]] * 33}),
+               ("time_reserve_netting", {"unit": "USDC_micro", "reserve": 1, "floor": 0, "scenarios": [[1] * 101]}),
+               ("backing_roots", {**self.BG, "nodes": ["SRC", "pool", "agent1"]}),
+               ("backing_roots", {**self.BG, "edges": [["treasury", "treasury", 1]]}),
+               ("backing_roots", {**self.BG, "edges": [["treasury", "pool", 1], ["treasury", "pool", 2]]}),
+               ("backing_roots", {**self.BG, "roots": {"agent1": 5}}),
+               ("ledger_conservation", {"unit": "USDC_micro", "total": 1, "ops": [{"op": "reserve", "id": "a", "amount": 0, "expiry": 1}]}),
+               ("ledger_conservation", {"unit": "USDC_micro", "total": 1, "ops": [{"op": "mint", "id": "a"}]})]
+        for k, g in bad:
+            self.assertRaises(C.QedfyError, C.validate_graph, k, g)
+        self.assertRaises(C.QedfyError, C.build_request, "time_reserve_netting", {"unit": "usdc_atoms", "reserve": 1, "floor": 0, "scenarios": [[1]]})
+
+    def test_loop_free_and_no_charge(self):
+        self.assertIsNone(C.backing_cycle(self.BG["edges"]))
+        loop = [["a", "b", 5], ["b", "c", 5], ["c", "a", 5]]
+        self.assertEqual(C.backing_cycle(loop)[0], C.backing_cycle(loop)[-1])
+        g = {**self.BG, "nodes": ["a", "b", "c"], "roots": {"a": 5}, "demands": {"c": 5}, "edges": loop}
+        with mock.patch.object(C, "http", side_effect=AssertionError("no network on a loop")):
+            r = C.guard_backing(g["nodes"], g["roots"], g["demands"], g["edges"])
+        self.assertEqual((r["decision"], r["reason"], r["charged"]), ("DO_NOT_EXECUTE", "LOOP_DETECTED", False))
+
+    def test_guard_backing_paid_allow(self):
+        body = C.build_request("backing_roots", self.BG)
+        res = {"verdict": "ALLOW", "kind": "backing_roots", "demand": 600, "value": 600}
+        with mock.patch.object(C, "check", return_value={"verdict": "ALLOW", "result": res, "receipt": {"amount": 250000}, "receipt_hex": "00", "receipt_sha256": "11", "request": body.decode()}) as m:
+            r = C.guard_backing(self.BG["nodes"], self.BG["roots"], self.BG["demands"], self.BG["edges"])
+        self.assertEqual(r["decision"], "EXECUTE_IF_YOUR_POLICY_ALLOWS"); m.assert_called_once_with(body)
+
+    def test_max_safe_payout(self):
+        self.assertEqual(C.max_safe_payout(100000, 20000)["max_safe_payout"], 80000)
+        self.assertEqual(C.max_safe_payout(100000, 20000, [10000, -30000, 5000])["max_safe_payout"], 70000)
+        self.assertEqual(C.max_safe_payout(100, 90, [50])["max_safe_payout"], 0)
+        self.assertTrue(C.max_safe_payout(1, 0)["client_computed"])
+
+    def test_horizon_graph(self):
+        g = C.horizon_graph(1000, 100, 300, [{"outflow": 200, "inflow": 100}, {"outflow": 0, "inflow": 400}], (0, 5000))
+        self.assertEqual(g["scenarios"], [[300, 100, -400], [300, 150, -200]])
+        self.assertRaises(C.QedfyError, C.horizon_graph, 1, 0, 1, [], tuple(range(33)))
+
+    def test_check_safe_usdc_quorum(self):
+        def fake(url, body=None, hdr=None, timeout=90):
+            q = json.loads(body)
+            if q["method"] == "eth_blockNumber": return 200, {}, json.dumps({"result": "0x64"}).encode()
+            d = q["params"][0]["data"]
+            if d.startswith("0x70a08231"): return 200, {}, json.dumps({"result": hex(1500000 if "tenderly" in url else 1500000)}).encode()
+            return 200, {}, json.dumps({"result": "0x2"}).encode()
+        with mock.patch.object(C, "http", side_effect=fake):
+            r = C.check_safe_usdc("0x06FF39B10aC09d48F391aAdec277B6E093676826")
+        self.assertEqual((r["usdc_atoms"], r["rpc_quorum"], r["block"], r["safe_threshold"]), (1500000, True, 98, 2))
+        def split(url, body=None, hdr=None, timeout=90):
+            q = json.loads(body)
+            if q["method"] == "eth_blockNumber": return 200, {}, json.dumps({"result": "0x64"}).encode()
+            return 200, {}, json.dumps({"result": hex(1 if "tenderly" in url else 2)}).encode()
+        with mock.patch.object(C, "http", side_effect=split):
+            r = C.check_safe_usdc("0x06FF39B10aC09d48F391aAdec277B6E093676826")
+        self.assertFalse(r["rpc_quorum"]); self.assertIsNone(r["usdc_atoms"])

@@ -85,11 +85,12 @@ qedfy_check(kind="time_reserve_netting",
 
 ## Links
 - Site: https://qedfy.com · Spec for agents: https://qedfy.com/llms-full.txt · OpenAPI: https://qedfy.com/openapi.json
-- Agent skill: https://github.com/qedfy/skills · Contact: 402@qedfy.com
+- Agent skill: https://github.com/qedfy/skills · Terms & refunds: https://qedfy.com/terms.html
 
 MIT License.
 
 ## Changelog
+- 0.1.4: free local input check (`qedfy_validate`, same public rules as the node, so malformed graphs are never paid for); `qedfy_guard_backing` (backing_roots: loops caught free, otherwise one paid check); `qedfy_max_safe_payout` (client-computed); `qedfy_check_horizon` (payout + obligations under inflow stress, one paid check); `qedfy_check_safe_usdc` (USDC on Base from two RPCs, free).
 - 0.1.3: fix — `qedfy_guard_payout` now sends `graph.unit = "USDC_micro"` (the node accepts only USDC_micro, token_budget, tool_call_quota; 0.1.2 sent `usdc_atoms`, which the node refused before payment, nothing was charged).
 - 0.1.2: `qedfy_guard_payout` (intent-level guard: reserve/floor/payout → auto-pay within your max → EXECUTE/DO_NOT_EXECUTE, fail-closed); `QEDFY_POLICY` templates; `decision` packet in `qedfy_quote`.
 - 0.1.1: price is read from the node's 402 offer instead of being fixed at 0.25 USDC; new `QEDFY_MAX_PRICE_ATOMS` ceiling (default 0.25 USDC); receipt amount must equal the amount paid; links moved to qedfy.com.

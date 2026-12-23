@@ -78,6 +78,8 @@ def status() -> dict:
 def build_request(kind: str, graph: dict, prev_receipt_sha256: str | None = None) -> bytes:
     need(kind in KINDS, "kind must be one of " + ", ".join(KINDS))
     need(isinstance(graph, dict), "graph must be an object")
+    _ints_only(graph)
+    validate_graph(kind, graph)  # 0.1.4: refuse locally, for free, what the node would refuse
     req = {"kind": kind, "graph": graph}
     if prev_receipt_sha256:
         need(len(prev_receipt_sha256) == 64, "prev_receipt_sha256 must be 64 hex")
@@ -293,3 +295,179 @@ def guard_payout(reserve: int, floor: int, payout: int, other_outflows=None, pre
             "price_paid_usdc": r["receipt"]["amount"] / 1e6, "receipt_hex": r["receipt_hex"], "receipt_sha256": r["receipt_sha256"],
             "request": r["request"], "result": r["result"],
             "note": "ALLOW is one verified check of the supplied numbers, not permission and not proof the numbers are true. On BLOCK do not execute."}
+
+
+# --- 0.1.4: public input schema (free local pre-check), backing_roots guard, Safe balance read, safe payout, horizon --------
+# The public input rules below mirror what the node accepts. Checking them locally means a malformed request is
+# refused here for free instead of after the payment authorization is built.
+UNITS = ("USDC_micro", "token_budget", "tool_call_quota")
+MAX_INT = 2 ** 62 - 1
+LIMITS = {"V": 100, "E": 9900, "scenarios": 32, "path": 100, "ops": 512}
+
+
+def _int(x, lo=0, hi=MAX_INT):
+    return type(x) is int and lo <= x <= hi
+
+
+def _id(x):
+    return type(x) is str and 0 < len(x) <= 64 and x.isascii() and all(c.isalnum() or c in "_-" for c in x) and x not in ("SRC", "SNK")
+
+
+def validate_graph(kind: str, g: dict) -> None:
+    """Raise QedfyError if the node would refuse this graph (public input rules). Free, offline."""
+    need(kind in KINDS, "kind must be one of " + ", ".join(KINDS))
+    need(isinstance(g, dict) and g.get("unit") in UNITS, "graph.unit must be one of " + ", ".join(UNITS))
+    if kind == "time_reserve_netting":
+        need(set(g) == {"unit", "reserve", "floor", "scenarios"}, "time_reserve_netting keys: unit, reserve, floor, scenarios")
+        need(_int(g["reserve"]) and _int(g["floor"]), "reserve and floor: integers 0..2^62-1")
+        s = g["scenarios"]
+        need(type(s) is list and 1 <= len(s) <= LIMITS["scenarios"], "scenarios: 1..32 paths")
+        for p in s:
+            need(type(p) is list and len(p) <= LIMITS["path"] and all(_int(v, -MAX_INT, MAX_INT) for v in p), "each path: at most 100 integers")
+    elif kind == "backing_roots":
+        need(set(g) == {"unit", "nodes", "roots", "demands", "edges"}, "backing_roots keys: unit, nodes, roots, demands, edges")
+        n, r, d, e = g["nodes"], g["roots"], g["demands"], g["edges"]
+        need(type(n) is list and 1 <= len(n) <= LIMITS["V"] and all(_id(x) for x in n) and len(n) == len(set(n)), "nodes: 1..100 unique ids [A-Za-z0-9_-]")
+        need(type(r) is dict and type(d) is dict and r and d and not set(r) & set(d), "roots and demands: non-empty, disjoint")
+        need(set(r) | set(d) <= set(n) and all(_int(v) for v in [*r.values(), *d.values()]), "roots/demands: node ids with integer amounts")
+        need(sum(r.values()) <= MAX_INT and sum(d.values()) <= MAX_INT, "roots/demands: sums too large")
+        need(type(e) is list and len(e) <= LIMITS["E"], "edges: at most 9900")
+        seen = set()
+        for it in e:
+            need(type(it) is list and len(it) == 3, "edge: [from, to, capacity]")
+            a, b, c = it
+            need(_id(a) and _id(b) and a in n and b in n and a != b and _int(c) and (a, b) not in seen, "edge %r: known distinct nodes, integer capacity, no duplicate" % (it,))
+            seen.add((a, b))
+    else:
+        need(set(g) == {"unit", "total", "ops"} and _int(g["total"]) and type(g["ops"]) is list and len(g["ops"]) <= LIMITS["ops"], "ledger_conservation keys: unit, total, ops (at most 512)")
+        for o in g["ops"]:
+            need(type(o) is dict and o.get("op") in ("reserve", "settle", "expire", "cancel", "advance"), "op: reserve | settle | expire | cancel | advance")
+            keys = {"op", "now"} if o["op"] == "advance" else {"op", "id", "amount", "expiry"} if o["op"] == "reserve" else {"op", "id"}
+            need(set(o) == keys, "op %s keys: %s" % (o["op"], ", ".join(sorted(keys))))
+            if o["op"] == "advance":
+                need(_int(o["now"]), "advance.now: integer")
+            else:
+                need(_id(o["id"]), "op id: [A-Za-z0-9_-], 1..64")
+            if o["op"] == "reserve":
+                need(_int(o["amount"], 1) and _int(o["expiry"], 1), "reserve: amount >= 1, expiry >= 1")
+
+
+def backing_cycle(edges) -> list | None:
+    """A directed loop in a backing graph (an asset that ends up backing itself), or None. Free, offline."""
+    adj = {}
+    for a, b, _ in edges:
+        adj.setdefault(a, []).append(b)
+    state, stack = {}, []
+
+    def walk(u):
+        state[u] = 1; stack.append(u)
+        for v in adj.get(u, []):
+            if state.get(v) == 1:
+                return stack[stack.index(v):] + [v]
+            if not state.get(v):
+                c = walk(v)
+                if c:
+                    return c
+        state[u] = 2; stack.pop()
+        return None
+
+    for u in list(adj):
+        if not state.get(u):
+            c = walk(u)
+            if c:
+                return c
+    return None
+
+
+def guard_backing(nodes, roots, demands, edges, unit="USDC_micro", prev_receipt_sha256=None) -> dict:
+    """Is every demand backed by the roots through the declared edges? Loops are caught here for free; otherwise one paid check."""
+    g = {"unit": unit, "nodes": nodes, "roots": roots, "demands": demands, "edges": edges}
+    validate_graph("backing_roots", g)
+    loop = backing_cycle(edges)
+    if loop:
+        return {"decision": "DO_NOT_EXECUTE", "charged": False, "reason": "LOOP_DETECTED", "loop": loop,
+                "note": "Backing goes in a circle (%s). The node refuses looped backing before payment, so no signed receipt is issued; fix the structure first." % " -> ".join(loop)}
+    r = check(build_request("backing_roots", g, prev_receipt_sha256))
+    if "verdict" not in r:
+        return {"decision": "DO_NOT_EXECUTE", "reason": "no valid receipt", **r}
+    ok = r["verdict"] == "ALLOW"
+    return {"decision": "EXECUTE_IF_YOUR_POLICY_ALLOWS" if ok else "DO_NOT_EXECUTE", "verdict": r["verdict"],
+            "price_paid_usdc": r["receipt"]["amount"] / 1e6, "receipt_hex": r["receipt_hex"], "receipt_sha256": r["receipt_sha256"],
+            "request": r["request"], "result": r["result"],
+            "note": "A signed result for the structure you supplied, not proof that the amounts exist. On BLOCK do not execute."}
+
+
+def max_safe_payout(reserve: int, floor: int, other_outflows=None) -> dict:
+    """Largest single payout that keeps reserve - running outflows >= floor at every step. Client-computed, free; not a node verdict."""
+    for name, v in (("reserve", reserve), ("floor", floor)):
+        need(_int(v), "%s: integer 0..2^62-1" % name)
+    others = list(other_outflows or [])
+    need(all(type(v) is int for v in others) and len(others) <= 99, "other_outflows: at most 99 integers (inflows negative)")
+    run, peak = 0, 0
+    for v in others:
+        run += v; peak = max(peak, run)
+    m = max(0, reserve - floor - peak)
+    return {"max_safe_payout": m, "client_computed": True, "charged": False,
+            "note": "Computed locally from your numbers. To get a signed receipt for it, call qedfy_guard_payout with payout=%d (one paid check)." % m}
+
+
+def horizon_graph(reserve, floor, payout, obligations, haircuts_bps=(0, 1000, 2500, 5000), unit="USDC_micro") -> dict:
+    """M4-HORIZON: one time_reserve_netting graph with one path per inflow stress level (integer math)."""
+    need(type(obligations) is list and len(obligations) <= 99, "obligations: at most 99 steps")
+    need(type(haircuts_bps) in (list, tuple) and 1 <= len(haircuts_bps) <= LIMITS["scenarios"] and all(_int(h, 0, 10000) for h in haircuts_bps), "haircuts_bps: 1..32 values 0..10000")
+    paths = []
+    for h in haircuts_bps:
+        p = [payout]
+        for step in obligations:
+            need(isinstance(step, dict) and set(step) <= {"outflow", "inflow"}, "obligation step: {outflow, inflow}")
+            out, inf = int(step.get("outflow", 0)), int(step.get("inflow", 0))
+            need(out >= 0 and inf >= 0, "outflow and inflow: non-negative integers")
+            p.append(out - inf * (10000 - h) // 10000)
+        paths.append(p)
+    g = {"unit": unit, "reserve": reserve, "floor": floor, "scenarios": paths}
+    validate_graph("time_reserve_netting", g)
+    return g
+
+
+def check_horizon(reserve, floor, payout, obligations, haircuts_bps=(0, 1000, 2500, 5000), prev_receipt_sha256=None) -> dict:
+    g = horizon_graph(reserve, floor, payout, obligations, haircuts_bps)
+    r = check(build_request("time_reserve_netting", g, prev_receipt_sha256))
+    if "verdict" not in r:
+        return {"decision": "DO_NOT_EXECUTE", "reason": "no valid receipt", **r}
+    ok = r["verdict"] == "ALLOW"
+    return {"decision": "EXECUTE_IF_YOUR_POLICY_ALLOWS" if ok else "DO_NOT_EXECUTE", "verdict": r["verdict"], "haircuts_bps": list(haircuts_bps),
+            "horizon_steps_checked": len(obligations) + 1, "scenarios_checked": len(g["scenarios"]),
+            "price_paid_usdc": r["receipt"]["amount"] / 1e6, "receipt_hex": r["receipt_hex"], "receipt_sha256": r["receipt_sha256"], "result": r["result"],
+            "note": "The receipt signs your schedule under the stress levels you chose: your assumptions, not a forecast by the node."}
+
+
+RPCS = [u.strip() for u in os.environ.get("QEDFY_BASE_RPCS", "https://base-rpc.publicnode.com,https://base.gateway.tenderly.co").split(",") if u.strip()]
+
+
+def _rpc(url, method, params):
+    st, _, b = http(url, json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode(), timeout=20)
+    need(st == 200, "%s: HTTP %d" % (url, st))
+    j = json.loads(b)
+    need("result" in j, "%s: %s" % (url, j.get("error")))
+    return j["result"]
+
+
+def check_safe_usdc(address: str) -> dict:
+    """Free, read-only: USDC balance of a Safe / treasury on Base at one recent block, read from two independent RPCs."""
+    need(isinstance(address, str) and len(address) == 42 and address.startswith("0x") and all(c in "0123456789abcdefABCDEF" for c in address[2:]), "address: 0x + 40 hex")
+    need(len(RPCS) >= 2, "set QEDFY_BASE_RPCS to two RPC URLs")
+    heads = [int(_rpc(u, "eth_blockNumber", []), 16) for u in RPCS[:2]]
+    blk = hex(min(heads) - 2)
+    data = "0x70a08231" + address.lower()[2:].rjust(64, "0")
+    bals = [int(_rpc(u, "eth_call", [{"to": USDC, "data": data}, blk]), 16) for u in RPCS[:2]]
+    out = {"address": address, "block": int(blk, 16), "usdc_atoms": bals[0], "usdc": bals[0] / 1e6, "rpc_quorum": bals[0] == bals[1],
+           "snapshot_source": "client_rpc_quorum", "rpcs": RPCS[:2], "charged": False}
+    if not out["rpc_quorum"]:
+        out.update(usdc_atoms=None, usdc=None, balances=bals, note="RPCs disagree; do not use this snapshot")
+    try:
+        th = int(_rpc(RPCS[0], "eth_call", [{"to": address, "data": "0xe75235b8"}, blk]), 16)
+        out["safe_threshold"] = th or None
+    except Exception:
+        out["safe_threshold"] = None
+    out["note2"] = "Read by this client, not by the node: a receipt for a check on this number proves the check, not that the number was read correctly."
+    return out
