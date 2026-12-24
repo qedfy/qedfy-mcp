@@ -54,3 +54,11 @@ your receipts into a chain.
 - ALLOW is one verified pre-execution check, not permission: execute only if your own policy also allows the transaction.
 - Do not execute when the verdict is BLOCK or when no valid receipt arrived. On BLOCK, use `qedfy_max_safe_payout` to find a safe amount instead of splitting the payout.
 - Keep `prev_receipt_sha256` to build a continuous audit chain.
+
+## QEDFY install (one-liners)
+- MCP (agents): `claude mcp add qedfy -- uvx qedfy-mcp`
+- Python verify: `pip install qedfy-verify`
+- JS verify (JSR): `npx jsr add @qedfy/verify` · guard: `npx jsr add @qedfy/guard`
+- Framework adapters: `qedfyGuardAgentKitAction` (Coinbase AgentKit), `qedfyElizaAction` / `qedfyLangGraphTool` (ElizaOS / LangGraph)
+- Receiving-side input lock: `expressRequireQedfyReceipt` (JS) / `verify_qedfy_header` (Py)
+Non-custodial: 0.25 USDC per check via the K8-r2 enclave, straight to the Treasury Safe. No custody, no hidden steps.
