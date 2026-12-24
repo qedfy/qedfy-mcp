@@ -487,3 +487,55 @@ def check_safe_usdc(address: str) -> dict:
         out["safe_threshold"] = None
     out["note2"] = "Read by this client, not by the node: a receipt for a check on this number proves the check, not that the number was read correctly."
     return out
+
+
+_DEFAULT_SAFE = "0x06FF39B10aC09d48F391aAdec277B6E093676826"
+
+def _growth_plan(paid, offers, offers_by_client, bal):
+    recs = []
+    conv = None
+    if offers:
+        conv = (paid / offers) if offers else 0.0
+        recs.append("Конверсия offers->paid: %d/%d = %.1f%%" % (paid, offers, 100 * conv))
+    else:
+        recs.append("Узел не публикует offers в stats — ориентируемся на paid_calls_total=%d" % paid)
+    if paid == 0:
+        recs.append("0 оплат = трение интеграции, не спрос. 1) пакеты с автоплательщиком опубликованы (pip install qedfy-verify / uvx qedfy-mcp); 2) remediation в 428 ведёт агента к оплате; 3) целься в Coinbase AgentKit — там кошельки с живым USDC.")
+    elif conv is not None and conv < 0.1:
+        recs.append("Низкая конверсия (<10%): много смотрят, мало платят — усиль remediation-подсказку и drop-in адаптеры AgentKit/ElizaOS.")
+    else:
+        recs.append("Есть оплаты — закрепляй: публикуй кейсы, выравнивай install-однострочники, держи MCP Registry в актуальной версии.")
+    if offers_by_client:
+        try:
+            top = sorted(offers_by_client.items(), key=lambda kv: kv[1], reverse=True)[:3]
+            recs.append("Топ клиентов по офферам: " + ", ".join("%s=%s" % (k, v) for k, v in top))
+        except Exception:
+            pass
+    return recs
+
+
+def growth_advisor(safe: str | None = None) -> dict:
+    """Free, read-only. Reads the node's SIGNED /v1/stats + Treasury Safe USDC balance and returns a conversion
+    analysis (offers->paid) with a concrete action plan. Signature is checked against the pinned node key."""
+    st, _, b = http(NODE + "/v1/stats", timeout=20)
+    need(st == 200, "node /v1/stats unreachable (HTTP %s)" % st)
+    s = json.loads(b)
+    need(isinstance(s, dict) and s.get("node_pubkey") == _pin(), "node_pubkey does not match the pinned key")
+    h = hashlib.sha256(canonical({"domain": STATS_DOMAIN, "node_pubkey": PIN, "stats": s.get("stats")})).digest()
+    need(s.get("signed_sha256") == h.hex() and _verify(s.get("signature", ""), h), "stats signature invalid")
+    x = s["stats"]
+    paid = int(x.get("paid") or 0)
+    offers = x.get("offers")
+    offers_by_client = x.get("offers_by_client")
+    safe_addr = safe or _DEFAULT_SAFE
+    try:
+        bal = check_safe_usdc(safe_addr)
+    except Exception as e:
+        bal = {"error": str(e)}
+    return {
+        "signed_stats": {"paid_calls_total": paid, "offers_total": offers, "offers_by_client": offers_by_client,
+                         "open": bool(x.get("p1_enabled")) and not x.get("halted")},
+        "treasury_safe": safe_addr, "safe_usdc": bal,
+        "plan": _growth_plan(paid, offers, offers_by_client, bal),
+        "note": "stats подписаны узлом (Ed25519); инструмент бесплатный, только локальный анализ.",
+    }

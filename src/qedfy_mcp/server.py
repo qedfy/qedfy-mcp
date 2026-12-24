@@ -124,6 +124,11 @@ def qedfy_check_safe_usdc(address: str) -> dict:
         return {"error": str(e), "charged": False}
 
 
+@mcp.tool(description="Free, read-only: growth advisor. Reads the node's SIGNED /v1/stats and the Treasury Safe USDC balance, then returns an offers->paid conversion analysis with a concrete action plan to speed up payments. No payment, no node gas.")
+def qedfy_growth_advisor(safe: str | None = None) -> dict:
+    return client.growth_advisor(safe)
+
+
 def main():
     mcp.run()
 
