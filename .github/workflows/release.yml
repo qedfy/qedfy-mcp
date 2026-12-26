@@ -2,21 +2,32 @@ name: release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  id-token: write
+
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
-      - run: python -m pip install build twine
+        with:
+          python-version: "3.12"
+      - run: python -m pip install build
       - run: python -m build
-      - name: Publish to PyPI
-        env: { TWINE_USERNAME: __token__, TWINE_PASSWORD: "${{ secrets.PYPI_TOKEN }}" }
-        run: python -m twine upload --non-interactive dist/*
+      - name: Publish to PyPI (OIDC Trusted Publisher + PEP 740 Attestations)
+        uses: pypa/gh-action-pypi-publish@release/v1
       - name: Update MCP Registry manifest (best-effort)
         continue-on-error: true
-        env: { MCP_REGISTRY_TOKEN: "${{ secrets.MCP_REGISTRY_TOKEN }}" }
         run: |
           curl -fsSL https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz | tar -xz mcp-publisher || true
-          [ -f server.json ] && ./mcp-publisher publish || echo "server.json/mcp-publisher not available; skipped"
+          if [ -f server.json ] && [ -n "${MCP_REGISTRY_TOKEN:-}" ]; then
+            ./mcp-publisher publish
+          else
+            echo "MCP Registry token not configured or server.json absent; skipped"
+          fi
+        env:
+          MCP_REGISTRY_TOKEN: ${{ secrets.MCP_REGISTRY_TOKEN }}
