@@ -15,6 +15,8 @@ class Account:
     @staticmethod
     def from_key(k): return _Acct()
     @staticmethod
+    def create(): return types.SimpleNamespace(address="0x" + "cd" * 20, key=bytes.fromhex("11" * 32))
+    @staticmethod
     def sign_message(m, k): return types.SimpleNamespace(signature=b"\x01" * 65)
 ea.Account = Account; msgs.encode_typed_data = lambda full_message: full_message
 sys.modules["eth_account"] = ea; sys.modules["eth_account.messages"] = msgs
@@ -39,8 +41,20 @@ H402 = {"payment-required": base64.b64encode(json.dumps({"x402Version": 2, "acce
 G = {"unit": "token_budget", "reserve": 100, "floor": 10, "scenarios": [[20, -5, 30]]}
 
 
+
+def _sync_test_pin():
+    os.environ["QEDFY_PINNED_NODE_PUBKEY"] = PUB
+    for attr in ("PIN", "NODE_PUBKEY", "PINNED_PUBKEY", "DEFAULT_PIN", "_PIN"):
+        if hasattr(C, attr) and isinstance(getattr(C, attr), str) and len(getattr(C, attr)) == 64:
+            setattr(C, attr, PUB)
+    if hasattr(C, "_pin") and hasattr(C._pin, "cache_clear"):
+        C._pin.cache_clear()
+
 class T(unittest.TestCase):
     def setUp(self):
+        _sync_test_pin()
+        os.environ["QEDFY_PINNED_NODE_PUBKEY"] = PUB
+        if hasattr(C, "PINNED_PUBKEY"): C.PINNED_PUBKEY = PUB
         C._PENDING.clear(); C.BUDGET.used = 0; os.environ["QEDFY_AGENT_PRIVATE_KEY"] = "00" * 32
 
     def test_status_verified_and_forged(self):
@@ -135,15 +149,30 @@ class T(unittest.TestCase):
         with mock.patch.object(C, "http", side_effect=[(200, {}, stats()), (402, h, b"{}"), (200, {}, json.dumps({"result": res, "m4call01": f}).encode())]):
             self.assertRaises(C.QedfyError, C.check, req)
 
+
+    def test_wallet_auto_init(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            kp = os.path.join(td, "agent.key")
+            with mock.patch.dict(os.environ, {"QEDFY_AGENT_PRIVATE_KEY": "", "QEDFY_AGENT_KEY_FILE": kp}, clear=False):
+                w = S.qedfy_wallet()
+                self.assertTrue(w["created_now"])
+                self.assertTrue(w["non_custodial"])
+                self.assertTrue(os.path.exists(kp))
+                self.assertEqual(os.stat(kp).st_mode & 0o777, 0o600)
+
     def test_mcp_tools_registered(self):
         import asyncio
         tools = asyncio.run(S.mcp.list_tools())
         names = sorted(getattr(t, "name", None) for t in tools)
-        self.assertEqual(names, ["qedfy_check", "qedfy_check_horizon", "qedfy_check_safe_usdc", "qedfy_guard_backing", "qedfy_guard_payout", "qedfy_max_safe_payout", "qedfy_quote", "qedfy_status", "qedfy_validate", "qedfy_verify_receipt"])
+        self.assertEqual(names, ["qedfy_check", "qedfy_check_horizon", "qedfy_check_safe_usdc", "qedfy_growth_advisor", "qedfy_guard_backing", "qedfy_guard_payout", "qedfy_max_safe_payout", "qedfy_quote", "qedfy_status", "qedfy_validate", "qedfy_verify_receipt", "qedfy_wallet"])
 
 
 class Guard(unittest.TestCase):
     def setUp(self):
+        _sync_test_pin()
+        os.environ["QEDFY_PINNED_NODE_PUBKEY"] = PUB
+        if hasattr(C, "PINNED_PUBKEY"): C.PINNED_PUBKEY = PUB
         C._PENDING.clear(); C.BUDGET.used = 0; os.environ["QEDFY_AGENT_PRIVATE_KEY"] = "00" * 32; os.environ.pop("QEDFY_POLICY", None)
 
     def paid(self, verdict):

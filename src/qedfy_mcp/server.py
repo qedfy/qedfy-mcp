@@ -36,6 +36,14 @@ def qedfy_status() -> dict:
     except Exception as e:
         return _err(e)
 
+@mcp.tool(description="Free, local & non-custodial. Creates or inspects your local Base wallet (~/.qedfy/agent.key, mode 0600 — private key never leaves your machine) and checks its USDC balance on Base Mainnet. 0 ETH needed for gas.")
+def qedfy_wallet() -> dict:
+    try:
+        return C.wallet_info(auto_create=True)
+    except Exception as e:
+        return _err(e)
+
+
 
 @mcp.tool(description="Free, never charges. Sends the request without payment and returns the x402 terms (HTTP 402) or the reason it would be refused. " + GRAPH_HELP)
 def qedfy_quote(kind: str, graph: dict, prev_receipt_sha256: str | None = None) -> dict:

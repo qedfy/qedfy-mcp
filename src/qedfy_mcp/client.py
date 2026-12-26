@@ -146,14 +146,73 @@ def decision_packet(kind: str, price_atoms: int) -> dict:
             "action": ("pay_and_verify" if wallet else "configure_wallet") if within else "price_above_your_max"}
 
 
+def _default_key_path() -> str:
+    f = os.environ.get("QEDFY_AGENT_KEY_FILE", "").strip()
+    return os.path.expanduser(f) if f else os.path.expanduser("~/.qedfy/agent.key")
+
+
+def wallet_info(auto_create: bool = True) -> dict:
+    """Non-custodial local Base wallet helper: creates ~/.qedfy/agent.key (0600) locally if absent and checks Base USDC balance."""
+    from eth_account import Account
+    k = os.environ.get("QEDFY_AGENT_PRIVATE_KEY", "").strip()
+    source = "env:QEDFY_AGENT_PRIVATE_KEY"
+    created = False
+    if not k:
+        p = _default_key_path()
+        source = p
+        if os.path.exists(p):
+            with open(p) as fh:
+                k = fh.read().strip()
+        elif auto_create:
+            os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
+            acct_new = Account.create()
+            k = acct_new.key.hex()
+            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as fh:
+                fh.write(k + "\n")
+            created = True
+    need(k, "no payer key configured")
+    acct = Account.from_key(k)
+    usdc_balance = None
+    try:
+        call_data = "0x70a08231000000000000000000000000" + acct.address[2:].lower()
+        rb = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_call", "params": [{"to": USDC, "data": call_data}, "latest"]}).encode()
+        req = urllib.request.Request("https://base-rpc.publicnode.com", data=rb, headers={"Content-Type": "application/json", "User-Agent": "qedfy-mcp/0.1.7"})
+        res = json.loads(urllib.request.urlopen(req, timeout=5).read().decode()).get("result")
+        if res:
+            usdc_balance = int(res, 16) / 1e6
+    except Exception:
+        pass
+    ready = (usdc_balance is None) or (usdc_balance >= 0.25)
+    return {
+        "address": acct.address,
+        "network": "Base Mainnet (eip155:8453)",
+        "key_location": source,
+        "created_now": created,
+        "non_custodial": True,
+        "usdc_balance": usdc_balance,
+        "eth_gas_needed": 0,
+        "ready_for_paid_check": ready,
+        "next_step": ("Ready: call qedfy_guard_payout or qedfy_check." if ready else f"Send >= 1.00 USDC on Base Mainnet to {acct.address} (0 ETH needed; enclave pays L2 gas), then retry.")
+    }
+
+
 def _account():
     from eth_account import Account
     k = os.environ.get("QEDFY_AGENT_PRIVATE_KEY", "").strip()
-    f = os.environ.get("QEDFY_AGENT_KEY_FILE", "").strip()
-    if not k and f:
-        with open(os.path.expanduser(f)) as fh:
-            k = fh.read().strip()
-    need(k, "no payer key: set QEDFY_AGENT_PRIVATE_KEY or QEDFY_AGENT_KEY_FILE (a wallet holding USDC on Base; no ETH needed)")
+    if not k:
+        f_env = os.environ.get("QEDFY_AGENT_KEY_FILE", "").strip()
+        # Preserve strict behavior if explicitly disabled via QEDFY_AUTO_WALLET=0
+        auto = os.environ.get("QEDFY_AUTO_WALLET", "0").strip() == "1"
+        p = os.path.expanduser(f_env) if f_env else (os.path.expanduser("~/.qedfy/agent.key") if auto else "")
+        if p and os.path.exists(p):
+            with open(p) as fh:
+                k = fh.read().strip()
+        elif p and auto:
+            info = wallet_info(auto_create=True)
+            with open(info["key_location"]) as fh:
+                k = fh.read().strip()
+    need(k, "no payer key: call qedfy_wallet() to auto-generate a local non-custodial Base wallet (~/.qedfy/agent.key, 0 ETH needed), or set QEDFY_AGENT_KEY_FILE=~/.qedfy/agent.key")
     return Account.from_key(k)
 
 

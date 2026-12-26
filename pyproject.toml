@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "qedfy-mcp"
-version = "0.1.6"
+version = "0.1.7"
 description = "MCP server: signed ALLOW/BLOCK pre-execution checks for AI agents that move money. Pay-per-call x402, USDC on Base."
 readme = "README.md"
 license = "MIT"
