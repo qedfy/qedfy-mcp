@@ -246,7 +246,7 @@ class Guard(unittest.TestCase):
 
     def test_guard_tool_registered(self):
         src = open(S.__file__).read(); self.assertIn("def qedfy_guard_payout", src); self.assertIn("qedfy_guard_payout", S.INSTRUCTIONS)
-        self.assertEqual(C.UA, "qedfy-mcp/0.1.4")
+        self.assertEqual(C.UA, "qedfy-mcp/0.1.9")
 
 
 if __name__ == "__main__":

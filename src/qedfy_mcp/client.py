@@ -6,6 +6,7 @@ import os
 import secrets
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -14,6 +15,8 @@ from . import __version__
 from . import m4call01
 
 NODE = os.environ.get("QEDFY_NODE", "https://p8090.m357.opf-mainnet-rofl-35.rofl.app").rstrip("/")
+GATEWAY = os.environ.get("QEDFY_GATEWAY", "https://api.qedfy.com").rstrip("/")
+CALL = GATEWAY + "/v1/call"  # paid calls go through the observed gateway (307 -> node); stats stay direct on NODE
 PIN = os.environ.get("QEDFY_PINNED_NODE_PUBKEY", "ad284d1b606fcef165989ade94f4ad4c62bcb0f303b9d1dec7b42fe2ec10a660").strip().lower()
 USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
 SAFE = "0x06ff39b10ac09d48f391aadec277b6e093676826"
@@ -37,14 +40,29 @@ def canonical(x) -> bytes:
     return json.dumps(x, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode()
 
 
-def http(url, body=None, hdr=None, timeout=90):
+def http(url, body=None, hdr=None, timeout=90, _redirects=3, _allow_fallback=True):
     h = {"Content-Type": "application/json", "User-Agent": UA, **(hdr or {})}
-    r = urllib.request.Request(url, body, h, method="POST" if body is not None else "GET")
+    method = "POST" if body is not None else "GET"
+    r = urllib.request.Request(url, body, h, method=method)
     try:
         with urllib.request.urlopen(r, timeout=timeout) as x:
             return x.status, {k.lower(): v for k, v in x.headers.items()}, x.read()
     except urllib.error.HTTPError as e:
+        # urllib's HTTPRedirectHandler REFUSES 307/308 on POST (it raises instead of preserving
+        # method+body). Follow them by hand, keeping the method, the body and the payment headers
+        # (PAYMENT-SIGNATURE / X-PAYMENT / Content-Type) that a standard handler would otherwise drop.
+        if e.code in (307, 308) and _redirects > 0:
+            loc = e.headers.get("Location")
+            if loc:
+                return http(urllib.parse.urljoin(url, loc), body=body, hdr=hdr, timeout=timeout,
+                            _redirects=_redirects - 1, _allow_fallback=_allow_fallback)
         return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read()
+    except urllib.error.URLError:
+        # network failure talking to the gateway -> fall back to the direct node once.
+        if _allow_fallback and GATEWAY != NODE and url.startswith(GATEWAY):
+            return http(NODE + url[len(GATEWAY):], body=body, hdr=hdr, timeout=timeout,
+                        _redirects=_redirects, _allow_fallback=False)
+        raise
 
 
 def _pin():
@@ -114,7 +132,7 @@ def _requirements(hdr) -> dict:
 
 
 def quote(body: bytes) -> dict:
-    st, h, b = http(NODE + "/v1/call", body)
+    st, h, b = http(CALL, body)
     if st == 402:
         acc = _requirements(h)
         try:
@@ -177,7 +195,7 @@ def wallet_info(auto_create: bool = True) -> dict:
     try:
         call_data = "0x70a08231000000000000000000000000" + acct.address[2:].lower()
         rb = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_call", "params": [{"to": USDC, "data": call_data}, "latest"]}).encode()
-        req = urllib.request.Request("https://base-rpc.publicnode.com", data=rb, headers={"Content-Type": "application/json", "User-Agent": "qedfy-mcp/0.1.7"})
+        req = urllib.request.Request("https://base-rpc.publicnode.com", data=rb, headers={"Content-Type": "application/json", "User-Agent": "qedfy-mcp/0.1.9"})
         res = json.loads(urllib.request.urlopen(req, timeout=5).read().decode()).get("result")
         if res:
             usdc_balance = int(res, 16) / 1e6
@@ -202,7 +220,6 @@ def _account():
     k = os.environ.get("QEDFY_AGENT_PRIVATE_KEY", "").strip()
     if not k:
         f_env = os.environ.get("QEDFY_AGENT_KEY_FILE", "").strip()
-        # Preserve strict behavior if explicitly disabled via QEDFY_AUTO_WALLET=0
         auto = os.environ.get("QEDFY_AUTO_WALLET", "0").strip() == "1"
         p = os.path.expanduser(f_env) if f_env else (os.path.expanduser("~/.qedfy/agent.key") if auto else "")
         if p and os.path.exists(p):
@@ -251,7 +268,7 @@ def check(body: bytes, wait_s: int = 60) -> dict:
     if pay is None:
         s = status()
         need(s["open"], "service is paused (halted); nothing was charged")
-        st, h, b = http(NODE + "/v1/call", body)
+        st, h, b = http(CALL, body)
         if st != 402:
             return {"charged": False, "status": st, "detail": _safe_json(b)}
         acc = _requirements(h)
@@ -261,7 +278,7 @@ def check(body: bytes, wait_s: int = 60) -> dict:
         BUDGET.used += 1
     deadline = time.time() + wait_s
     while True:
-        st, h, b = http(NODE + "/v1/call", body, {"PAYMENT-SIGNATURE": pay})
+        st, h, b = http(CALL, body, {"PAYMENT-SIGNATURE": pay})
         if st != 202 or time.time() > deadline:
             break
         time.sleep(5)
