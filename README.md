@@ -1,6 +1,6 @@
 # qedfy-mcp
 
-[![qedfy-mcp MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/qedfy/qedfy-mcp/badges/score.svg)](https://glama.ai/mcp/servers/qedfy/qedfy-mcp)
+[![qedfy-mcp MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/qedfy/qedfy-mcp/badges/score.svg)](https://glama.ai/mcp/servers/qedfy/qedfy-mcp) [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/qedfy/qedfy-mcp) [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/qedfy/qedfy-mcp/badge)](https://scorecard.dev/viewer/?uri=github.com/qedfy/qedfy-mcp)
 
 <!-- mcp-name: io.github.qedfy/qedfy-mcp -->
 
