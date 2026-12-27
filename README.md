@@ -99,6 +99,6 @@ MIT License.
 - 0.1.0: first release.
 
 ## Canonical Discovery & Provenance
-- Gateway: `https://api.qedfy.com/v1/call` (307 -> Intel TDX enclave; use `curl -L`)
+- Paid calls (0.1.10+): directly to the Intel TDX enclave `https://p8090.m357.opf-mainnet-rofl-35.rofl.app/v1/call`; a signed payment is re-sent, never re-signed. Gateway `https://api.qedfy.com/v1/call` only with `QEDFY_PAY_VIA_GATEWAY=1`.
 - Manifests: `https://qedfy.com/.well-known/mcp.json` · `https://qedfy.com/.well-known/trust-proofs.json`
 - JSR: `@qedfy/verify@0.1.3` (18/18, Sigstore Rekor) · `@qedfy/guard@0.1.3` (18/18, Sigstore Rekor)

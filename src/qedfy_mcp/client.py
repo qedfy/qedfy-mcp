@@ -16,7 +16,9 @@ from . import m4call01
 
 NODE = os.environ.get("QEDFY_NODE", "https://p8090.m357.opf-mainnet-rofl-35.rofl.app").rstrip("/")
 GATEWAY = os.environ.get("QEDFY_GATEWAY", "https://api.qedfy.com").rstrip("/")
-CALL = GATEWAY + "/v1/call"  # paid calls go through the observed gateway (307 -> node); stats stay direct on NODE
+# 0.1.10: paid calls go DIRECTLY to the enclave by default. The gateway may answer a pending or rejected
+# payment with a generic 503, so it is not on the money path. Opt in to the gateway with QEDFY_PAY_VIA_GATEWAY=1.
+CALL = (GATEWAY if os.environ.get("QEDFY_PAY_VIA_GATEWAY") == "1" else NODE) + "/v1/call"
 PIN = os.environ.get("QEDFY_PINNED_NODE_PUBKEY", "ad284d1b606fcef165989ade94f4ad4c62bcb0f303b9d1dec7b42fe2ec10a660").strip().lower()
 USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
 SAFE = "0x06ff39b10ac09d48f391aadec277b6e093676826"
@@ -195,7 +197,7 @@ def wallet_info(auto_create: bool = True) -> dict:
     try:
         call_data = "0x70a08231000000000000000000000000" + acct.address[2:].lower()
         rb = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_call", "params": [{"to": USDC, "data": call_data}, "latest"]}).encode()
-        req = urllib.request.Request("https://base-rpc.publicnode.com", data=rb, headers={"Content-Type": "application/json", "User-Agent": "qedfy-mcp/0.1.9"})
+        req = urllib.request.Request("https://base-rpc.publicnode.com", data=rb, headers={"Content-Type": "application/json", "User-Agent": UA})
         res = json.loads(urllib.request.urlopen(req, timeout=5).read().decode()).get("result")
         if res:
             usdc_balance = int(res, 16) / 1e6
@@ -259,7 +261,7 @@ class Budget:
 
 
 BUDGET = Budget()
-_PENDING: dict[str, tuple] = {}   # sha256(request) -> (PAYMENT-SIGNATURE, amount), so a pending call is retried, never paid twice
+_PENDING: dict[str, tuple] = {}   # sha256(request) -> (PAYMENT-SIGNATURE, amount): a signed payment is re-sent, never re-signed
 
 
 def check(body: bytes, wait_s: int = 60) -> dict:
@@ -285,9 +287,15 @@ def check(body: bytes, wait_s: int = 60) -> dict:
     if st == 202:
         return {"status": 202, "pending": True, "note": "payment included on L2, awaiting confirmation; call qedfy_check again with the same input (it reuses the same payment)"}
     if st != 200:
-        if st in (429, 503) or b'"charged":false' in b.replace(b" ", b""):
+        # 0.1.10: the payment was signed ONCE. Keep it on every non-final answer (429 / 5xx / "charged":false /
+        # anything unclear): the next qedfy_check with the same input re-sends the SAME PAYMENT-SIGNATURE and can
+        # never charge twice. Drop it only on a definite rejection by the enclave itself (400 / 402), i.e. the
+        # authorization was not accepted and a fresh one is needed.
+        if st in (400, 402) and not CALL.startswith(GATEWAY):
             _PENDING.pop(key, None)
-        return {"status": st, "detail": _safe_json(b)}
+            return {"status": st, "detail": _safe_json(b), "charged": False}
+        return {"status": st, "detail": _safe_json(b), "pending": True, "payment_kept": True,
+                "note": "payment signed once and kept; call qedfy_check again with the same input — it re-sends the same signature, never a new one"}
     _PENDING.pop(key, None)
     r = json.loads(b)
     rec = verify_receipt(r["m4call01"], body.decode(), r["result"], expected_amount=amount)
