@@ -2,6 +2,8 @@
 
 [![qedfy-mcp MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/qedfy/qedfy-mcp/badges/score.svg)](https://glama.ai/mcp/servers/qedfy/qedfy-mcp) [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/qedfy/qedfy-mcp) [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/qedfy/qedfy-mcp/badge)](https://scorecard.dev/viewer/?uri=github.com/qedfy/qedfy-mcp)
 
+⭐ **If QEDFY is useful to you, please star this repository** — it helps other agent builders find it. Try a receipt check in your browser: https://qedfy.com/verify.html
+
 <!-- mcp-name: io.github.qedfy/qedfy-mcp -->
 
 **Your agent moves money only when the numbers hold.**
@@ -13,10 +15,17 @@ An MCP server that gives your agent one call before every treasury transaction: 
 | Tool | Cost | What it does |
 |---|---|---|
 | `qedfy_status` | free | Signed service status (open/halted, price, lease expiry), checked against the pinned node key |
-| `qedfy_quote` | free | Sends the request unpaid, returns the x402 terms or why it would be refused |
-| `qedfy_guard_payout` | price from the 402 offer, when your policy requires it | **One call before a payout.** Give reserve, floor, payout; it builds the request, pays automatically if the price is within your max, verifies the receipt and returns `EXECUTE_IF_YOUR_POLICY_ALLOWS` or `DO_NOT_EXECUTE` |
+| `qedfy_wallet` | free, local | Creates or inspects your local Base payer wallet (`~/.qedfy/agent.key`, mode 0600) |
+| `qedfy_quote` | free | Sends the request unpaid, returns the x402 terms or why it would be refused, plus a `decision` packet |
+| `qedfy_validate` | free, offline | Checks a graph against the node's public input rules; finds backing loops |
+| `qedfy_max_safe_payout` | free, local | Largest single payout that keeps the floor (client-computed, not a verdict) |
+| `qedfy_check_safe_usdc` | free | USDC balance of a Safe/treasury on Base from two independent RPCs |
+| `qedfy_verify_receipt` | free, offline | Verifies a receipt and binds it to the exact request |
+| `qedfy_growth_advisor` | free | Reads the node's signed stats and the Safe balance |
+| `qedfy_guard_payout` | price from the 402 offer, when your policy requires it | **One call before a payout.** Builds the request, pays within your max, verifies the receipt, returns `EXECUTE_IF_YOUR_POLICY_ALLOWS` or `DO_NOT_EXECUTE` |
 | `qedfy_check` | price from the 402 offer | Pays via x402, returns `ALLOW`/`BLOCK`, result and a verified 332-byte receipt |
-| `qedfy_verify_receipt` | free | Verifies a receipt offline and binds it to the exact request |
+| `qedfy_check_horizon` | price from the 402 offer | Payout now plus the obligation schedule ahead under inflow haircuts, one paid check |
+| `qedfy_guard_backing` | paid, free if a loop is found | Collateral / pool / guarantee chain check (`backing_roots`) |
 
 Domains: `backing_roots`, `time_reserve_netting`, `ledger_conservation`. Integers only. Limits: V ≤ 100, E ≤ 9900, scenarios ≤ 32, path ≤ 100, ops ≤ 512.
 
@@ -101,4 +110,11 @@ MIT License.
 ## Canonical Discovery & Provenance
 - Paid calls (0.1.10+): directly to the Intel TDX enclave `https://p8090.m357.opf-mainnet-rofl-35.rofl.app/v1/call`; a signed payment is re-sent, never re-signed. Gateway `https://api.qedfy.com/v1/call` only with `QEDFY_PAY_VIA_GATEWAY=1`.
 - Manifests: `https://qedfy.com/.well-known/mcp.json` · `https://qedfy.com/.well-known/trust-proofs.json`
-- JSR: `@qedfy/verify@0.1.3` (18/18, Sigstore Rekor) · `@qedfy/guard@0.1.3` (18/18, Sigstore Rekor)
+- npm (provenance) and JSR: `@qedfy/guard@^0.1.6` · `@qedfy/verify@^0.1.5` · PyPI (PEP 740): `qedfy-mcp`, `qedfy-agentkit`
+
+## Documentation
+
+- [FAQ](docs/FAQ.md) — what QEDFY checks, price, verdicts, receipts, “signed once, never twice”
+- [API reference](docs/API.md) — every exported function, type and option
+- [Troubleshooting](docs/TROUBLESHOOTING.md) — every error message and what to do
+- Spec for agents: https://qedfy.com/llms-full.txt · OpenAPI: https://qedfy.com/openapi.json
