@@ -1,6 +1,7 @@
 name: Scorecard supply-chain security
 # OpenSSF Scorecard: публичная оценка безопасности репозитория (0–10), видна на scorecard.dev и в Google deps.dev.
 on:
+  workflow_dispatch:
   branch_protection_rule:
   schedule:
     - cron: "27 3 * * 1"
@@ -18,7 +19,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: ossf/scorecard-action@v2.4.0
+      - uses: ossf/scorecard-action@fa7117db83c52d787ae5a89f350999701505d78e # v2.5.0 (образ на ghcr.io; v2.4.0 тянул образ с закрытого gcr.io)
         with:
           results_file: results.sarif
           results_format: sarif
